@@ -5,6 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bugfender/flutter_bugfender.dart';
 
 const _channel = MethodChannel('flutter_bugfender');
+const _stallUrl = String.fromEnvironment('BUGFENDER_STALL_URL');
+const _stallAppKey = String.fromEnvironment('BUGFENDER_STALL_APP_KEY');
+const _stallMarker = String.fromEnvironment('BUGFENDER_STALL_MARKER');
+const _autoStartStall = bool.fromEnvironment('BUGFENDER_STALL_AUTO_START');
 
 /// Set to `false` for production so [apiUri]/[baseUri] are omitted and the SDK
 /// uses its default (production) hosts.
@@ -44,6 +48,19 @@ Future<Map<Object?, Object?>> _sendInstrumentedRequest({
 
 void main() {
   FlutterBugfender.handleUncaughtErrors(() async {
+    if (_stallUrl.isNotEmpty) {
+      await FlutterBugfender.init(
+        _stallAppKey,
+        apiUri: Uri.parse(_stallUrl),
+        enableUIEventLogging: false,
+        enableCrashReporting: false,
+        version: '5.1.1',
+        build: 'stall-test',
+      );
+      await FlutterBugfender.setForceEnabled(true);
+      runApp(const _UploadStallApp());
+      return;
+    }
     // Local: pass apiUri/baseUri pointing at your machine.
     // Production: set [_useLocalBugfender] to false (omit overrides → SDK defaults).
     await FlutterBugfender.init(
@@ -303,4 +320,48 @@ class _MyAppState extends State<MyApp> {
       ),
     );
   }
+}
+
+class _UploadStallApp extends StatefulWidget {
+  const _UploadStallApp();
+
+  @override
+  State<_UploadStallApp> createState() => _UploadStallAppState();
+}
+
+class _UploadStallAppState extends State<_UploadStallApp> {
+  bool _started = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_autoStartStall) {
+      Future<void>.delayed(const Duration(seconds: 5), () async {
+        if (mounted && !_started) await _start();
+      });
+    }
+  }
+
+  Future<void> _start() async {
+    setState(() => _started = true);
+    final padding = 'a' * 1900;
+    for (var index = 0; index < 70; index++) {
+      await FlutterBugfender.log('$_stallMarker $index $padding');
+    }
+    await FlutterBugfender.forceSendOnce();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: ElevatedButton(
+              onPressed: _started ? null : _start,
+              child: Text(
+                _started ? 'Test logs queued' : 'Start upload stall test',
+              ),
+            ),
+          ),
+        ),
+      );
 }
