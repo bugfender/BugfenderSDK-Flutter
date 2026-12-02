@@ -6,14 +6,14 @@ import PackageDescription
 let package = Package(
     name: "flutter_bugfender",
     platforms: [
-        .iOS("12.0")
+        .iOS("15.0")
     ],
     products: [
         .library(name: "flutter-bugfender", targets: ["flutter_bugfender"])
     ],
     dependencies: [
         .package(name: "FlutterFramework", path: "../FlutterFramework"),
-        .package(url: "https://github.com/bugfender/BugfenderSDK-iOS", from: "3.0.1")
+        .package(url: "https://github.com/bugfender/BugfenderSDK-iOS", from: "3.1.1")
     ],
     targets: [
         .target(
