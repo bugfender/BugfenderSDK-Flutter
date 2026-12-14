@@ -1,3 +1,9 @@
+## [5.1.1]
+* Improve iOS upload recovery with persistent retries, backoff, and early cancellation through the native SDK update
+* Raise the minimum iOS deployment target to iOS 15
+* Update the Bugfender iOS SDK minimum to 3.1.1 for CocoaPods and Swift Package Manager
+* Update bundled Web SDK to 4.1.0
+
 ## [5.0.0]
 * Add support for Swift Package Manager on iOS
 * Add network logging APIs (`setNetworkLoggingEnabled`, capture bodies, URL filters, rate limit, and obfuscation handlers)
