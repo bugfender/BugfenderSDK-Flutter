@@ -1,9 +1,17 @@
 import 'dart:io' show Platform;
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bugfender/bugfender_dio.dart';
+import 'package:flutter_bugfender/bugfender_http.dart';
 import 'package:flutter_bugfender/flutter_bugfender.dart';
+import 'package:http/http.dart' as http;
 
+const _sampleOrigin = String.fromEnvironment(
+  'BUGFENDER_NETWORK_ORIGIN',
+  defaultValue: 'https://example.com',
+);
 const _channel = MethodChannel('flutter_bugfender');
 const _stallUrl = String.fromEnvironment('BUGFENDER_STALL_URL');
 const _stallAppKey = String.fromEnvironment('BUGFENDER_STALL_APP_KEY');
@@ -22,8 +30,10 @@ const _bugfenderAppKey = 'iCxlNvC8sWYH1gm0QR1bW0EIHDUylKPg';
 /// - Physical device / iOS simulator: replace with your machine's LAN IP
 ///   (e.g. `192.168.70.107`).
 /// Unused when [_useLocalBugfender] is `false`.
-String get _bugfenderHost =>
-    Platform.isAndroid ? '10.0.2.2' : '192.168.70.107';
+String get _bugfenderHost => Platform.isAndroid
+    ? '10.0.2.2'
+    : const String.fromEnvironment('BUGFENDER_HOST',
+        defaultValue: '192.168.70.107');
 
 Future<Map<Object?, Object?>> _sendInstrumentedRequest({
   required String url,
@@ -64,14 +74,14 @@ void main() {
     // Local: pass apiUri/baseUri pointing at your machine.
     // Production: set [_useLocalBugfender] to false (omit overrides → SDK defaults).
     await FlutterBugfender.init(
-      _bugfenderAppKey,
-      apiUri: _useLocalBugfender
-          ? Uri.parse('http://$_bugfenderHost:3100/')
-          : null,
+      const String.fromEnvironment('BUGFENDER_APP_KEY',
+          defaultValue: _bugfenderAppKey),
+      apiUri:
+          _useLocalBugfender ? Uri.parse('http://$_bugfenderHost:3100/') : null,
       baseUri: _useLocalBugfender
           ? Uri.parse('https://$_bugfenderHost:3000/')
           : null,
-      printToConsole: true,
+      printToConsole: false,
       enableCrashReporting: true,
       enableAndroidLogcatLogging: false,
       version: "1.0",
@@ -84,10 +94,10 @@ void main() {
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp();
+  const MyApp({Key? key}) : super(key: key);
 
   @override
-  _MyAppState createState() => _MyAppState();
+  State<MyApp> createState() => _MyAppState();
 }
 
 class _MyAppState extends State<MyApp> {
@@ -103,15 +113,18 @@ class _MyAppState extends State<MyApp> {
 
   Future<void> initPlatformState() async {
     try {
-      FlutterBugfender.log("Working fine!");
-      await _runNetworkLoggingSuite();
-      FlutterBugfender.forceSendOnce();
-      print(await FlutterBugfender.getDeviceUri());
-      print(await FlutterBugfender.getSessionUri());
-    } catch (e) {
-      print("Error found!!!! $e");
+      await FlutterBugfender.setNetworkLoggingEnabled(true);
+      await _resetNetworkSettings();
+      try {
+        await _runNetworkLoggingSuite();
+      } finally {
+        await _resetNetworkSettings();
+      }
+      await FlutterBugfender.forceSendOnce();
+    } catch (_) {
+      if (!mounted) return;
       setState(() {
-        _message = 'Suite failed: $e';
+        _message = 'Network suite failed';
       });
       return;
     }
@@ -122,30 +135,28 @@ class _MyAppState extends State<MyApp> {
     });
   }
 
-  Future<void> _runNetworkLoggingSuite() async {
-    final buffer = StringBuffer();
-
-    // 1) Enable + body capture + obfuscation handlers
-    await FlutterBugfender.setNetworkLoggingEnabled(true);
-    await FlutterBugfender.setNetworkLoggingCaptureBodies(true);
+  Future<void> _resetNetworkSettings() async {
+    await FlutterBugfender.setNetworkLoggingCaptureBodies(false);
     await FlutterBugfender.setNetworkLoggingCaptureErrorResponseBodies(false);
-    await FlutterBugfender.setNetworkLoggingURLFilter(
-      allowlist: null,
-      denylist: null,
-    );
+    await FlutterBugfender.setNetworkLoggingURLFilter();
     await FlutterBugfender.setNetworkLoggingMaxRequestsPerMinute(null);
+    await FlutterBugfender.setNetworkLoggingRequestObfuscationHandler(null);
+    await FlutterBugfender.setNetworkLoggingResponseObfuscationHandler(null);
+  }
 
+  Future<void> _runNetworkLoggingSuite() async {
+    // 1) Start with metadata only for all three transports.
+    final buffer = StringBuffer()..writeln(await _sampleRequests());
+
+    // Opt into bodies for the redaction tests below.
     await FlutterBugfender.setNetworkLoggingRequestObfuscationHandler(
       (url, headers, body) {
         final safeHeaders = Map<String, String>.from(headers);
-        safeHeaders['Authorization'] = '***REDACTED***';
-        safeHeaders.remove('authorization');
+        safeHeaders
+            .removeWhere((key, _) => key.toLowerCase() == 'authorization');
         final safeBody = body?.replaceAll(
           RegExp(r'"password"\s*:\s*"[^"]*"'),
           '"password":"***REDACTED***"',
-        );
-        FlutterBugfender.log(
-          'obfuscate-request called url=$url auth=${safeHeaders['Authorization']}',
         );
         return NetworkRequestData(
           url: url,
@@ -157,21 +168,21 @@ class _MyAppState extends State<MyApp> {
     await FlutterBugfender.setNetworkLoggingResponseObfuscationHandler(
       (headers, body) {
         final safeHeaders = Map<String, String>.from(headers);
-        safeHeaders['Set-Cookie'] = '***REDACTED***';
-        FlutterBugfender.log('obfuscate-response called');
+        safeHeaders.removeWhere((key, _) => key.toLowerCase() == 'set-cookie');
         return NetworkResponseData(headers: safeHeaders, body: body);
       },
     );
 
     // 2) Captured + obfuscated POST
+    await FlutterBugfender.setNetworkLoggingCaptureBodies(true);
     final obfuscated = await _sendInstrumentedRequest(
-      url: 'https://example.com/login',
+      url: '$_sampleOrigin/login',
       method: 'POST',
       body: '{"user":"sirAlif","password":"super-secret"}',
       headers: const {'Authorization': 'Bearer secret-token'},
     );
     buffer.writeln(
-      'obfuscated POST status=${obfuscated['status']} capture=${obfuscated['shouldCapture']}',
+      'obfuscated POST status=${obfuscated['status']}',
     );
 
     // 3) Denylist should skip capture
@@ -179,25 +190,25 @@ class _MyAppState extends State<MyApp> {
       denylist: const ['*/denied/*'],
     );
     final denied = await _sendInstrumentedRequest(
-      url: 'https://example.com/denied/secret',
+      url: '$_sampleOrigin/denied/secret',
     );
     buffer.writeln(
-      'denylist status=${denied['status']} capture=${denied['shouldCapture']}',
+      'denylist status=${denied['status']}',
     );
 
     // 4) Allowlist should only capture matching URLs
     await FlutterBugfender.setNetworkLoggingURLFilter(
-      allowlist: const ['https://example.com/allowed/*'],
+      allowlist: const ['$_sampleOrigin/allowed/*'],
       denylist: null,
     );
     final allowedMiss = await _sendInstrumentedRequest(
-      url: 'https://example.com/other',
+      url: '$_sampleOrigin/other',
     );
     final allowedHit = await _sendInstrumentedRequest(
-      url: 'https://example.com/allowed/item',
+      url: '$_sampleOrigin/allowed/item',
     );
     buffer.writeln(
-      'allow miss capture=${allowedMiss['shouldCapture']} hit capture=${allowedHit['shouldCapture']}',
+      'allow miss status=${allowedMiss['status']} hit status=${allowedHit['status']}',
     );
 
     // 5) Error-body-only mode
@@ -208,39 +219,31 @@ class _MyAppState extends State<MyApp> {
     await FlutterBugfender.setNetworkLoggingCaptureBodies(false);
     await FlutterBugfender.setNetworkLoggingCaptureErrorResponseBodies(true);
     final errorBody = await _sendInstrumentedRequest(
-      url: 'https://example.com/not-found-bf-test',
+      url: '$_sampleOrigin/not-found-bf-test',
     );
     buffer.writeln(
-      'error-body mode status=${errorBody['status']} capture=${errorBody['shouldCapture']}',
+      'error-body mode status=${errorBody['status']}',
     );
 
     // 6) Rate limit: only first request in the minute should capture after limit=1
     await FlutterBugfender.setNetworkLoggingCaptureBodies(true);
     await FlutterBugfender.setNetworkLoggingMaxRequestsPerMinute(1);
     final rate1 = await _sendInstrumentedRequest(
-      url: 'https://example.com/rate-1',
+      url: '$_sampleOrigin/rate-1',
     );
     final rate2 = await _sendInstrumentedRequest(
-      url: 'https://example.com/rate-2',
+      url: '$_sampleOrigin/rate-2',
     );
     buffer.writeln(
-      'rate1 capture=${rate1['shouldCapture']} rate2 capture=${rate2['shouldCapture']}',
+      'rate1 status=${rate1['status']} rate2 status=${rate2['status']}',
     );
-
-    // Reset for interactive button
-    await FlutterBugfender.setNetworkLoggingMaxRequestsPerMinute(null);
-    await FlutterBugfender.setNetworkLoggingURLFilter(
-      allowlist: null,
-      denylist: null,
-    );
-    await FlutterBugfender.setNetworkLoggingCaptureBodies(true);
 
     FlutterBugfender.log('network-suite: ${buffer.toString().trim()}');
-    print(buffer.toString());
+    debugPrint(buffer.toString());
   }
 
   Future<void> getUserFeedback() async {
-    print(await FlutterBugfender.getUserFeedback());
+    await FlutterBugfender.getUserFeedback();
   }
 
   void generateException() {
@@ -251,25 +254,49 @@ class _MyAppState extends State<MyApp> {
     throw Error();
   }
 
-  Future<void> sendTestNetworkRequest() async {
+  // The paths make each transport identifiable in the Network tab.
+  Future<String> _sampleRequests() async {
+    final client = BugfenderHttpClient(http.Client());
+    final dio = Dio()..interceptors.add(BugfenderDioInterceptor());
     try {
-      final result = await _sendInstrumentedRequest(
-        url: 'https://example.com/',
-        method: 'POST',
-        body: '{"ping":true,"password":"button-secret"}',
-        headers: const {'Authorization': 'Bearer button-token'},
-      );
-      FlutterBugfender.forceSendOnce();
-      setState(() {
-        _message =
-            'Button request status=${result['status']} capture=${result['shouldCapture']}';
-      });
-    } catch (e) {
-      FlutterBugfender.error('Test network request failed: $e');
-      setState(() {
-        _message = 'Network request failed: $e';
-      });
+      final results = await Future.wait([
+        _status('Native', () async {
+          final result =
+              await _sendInstrumentedRequest(url: '$_sampleOrigin/native');
+          return result['status'];
+        }),
+        _status('Dart HTTP', () async {
+          final response =
+              await client.get(Uri.parse('$_sampleOrigin/dart-http'));
+          return response.statusCode;
+        }),
+        _status('Dio', () async {
+          final response = await dio.get('$_sampleOrigin/dart-dio');
+          return response.statusCode;
+        }),
+      ]);
+      return results.join(' · ');
+    } finally {
+      client.close();
+      dio.close();
     }
+  }
+
+  Future<String> _status(String name, Future<Object?> Function() send) async {
+    try {
+      return '$name ${await send()}';
+    } on DioException catch (error) {
+      // Dio rejects non-2xx statuses by default.
+      return "$name ${error.response?.statusCode ?? 'failed'}";
+    } catch (_) {
+      return '$name failed';
+    }
+  }
+
+  Future<void> sendTestNetworkRequest() async {
+    final message = await _sampleRequests();
+    await FlutterBugfender.forceSendOnce();
+    if (mounted) setState(() => _message = message);
   }
 
   @override
@@ -291,18 +318,12 @@ class _MyAppState extends State<MyApp> {
               ),
               ElevatedButton(
                 onPressed: sendTestNetworkRequest,
-                child: const Text('Send test network request'),
+                child: const Text('Send native, Dart HTTP and Dio requests'),
               ),
               ElevatedButton(
                 onPressed: () async {
                   setState(() => _message = 'Running network suite...');
-                  await _runNetworkLoggingSuite();
-                  await FlutterBugfender.forceSendOnce();
-                  if (!mounted) return;
-                  setState(() {
-                    _message =
-                        'Network suite finished — check bf_network / Network tab';
-                  });
+                  await initPlatformState();
                 },
                 child: const Text('Re-run network suite'),
               ),

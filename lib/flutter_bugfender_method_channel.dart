@@ -1,13 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_bugfender/flutter_bugfender_interface.dart';
 import 'flutter_bugfender.dart';
+import 'src/network_logging.dart';
 
 class MethodChannelFlutterBugfender extends FlutterBugfenderInterface {
   static const MethodChannel _channel =
       const MethodChannel('flutter_bugfender');
 
-  NetworkLoggingRequestObfuscationHandler? _requestObfuscationHandler;
-  NetworkLoggingResponseObfuscationHandler? _responseObfuscationHandler;
   bool _methodCallHandlerInstalled = false;
 
   void _ensureMethodCallHandler() {
@@ -27,69 +26,50 @@ class MethodChannelFlutterBugfender extends FlutterBugfenderInterface {
       default:
         throw PlatformException(
           code: 'Unimplemented',
-          details:
-              'flutter_bugfender does not implement method ${call.method}',
+          details: 'flutter_bugfender does not implement method ${call.method}',
         );
     }
   }
 
-  Map<String, dynamic> _obfuscateRequest(dynamic arguments) {
+  Map<String, dynamic>? _obfuscateRequest(dynamic arguments) {
+    // A native callback may still be queued when a handler is removed. A null
+    // reply tells the bridge to omit the fields instead of returning raw data.
+    final handler = networkLogging.requestHandler;
+    if (handler == null) return null;
     final Map<Object?, Object?> args =
         Map<Object?, Object?>.from(arguments as Map);
     final String url = (args['url'] as String?) ?? '';
     final Map<String, String> headers = _stringMap(args['headers']);
     final String? body = args['body'] as String?;
 
-    final handler = _requestObfuscationHandler;
-    if (handler == null) {
-      return <String, dynamic>{
-        'url': url,
-        'headers': headers,
-        'body': body,
-      };
-    }
-
     try {
-      final result = handler(url, Map<String, String>.from(headers), body);
+      final result = handler(url, headers, body);
       return <String, dynamic>{
         'url': result.url,
-        'headers': result.headers,
+        'headers': NetworkTrace.maskHeaders(result.headers),
         'body': result.body,
       };
     } catch (_) {
-      return <String, dynamic>{
-        'url': url,
-        'headers': <String, String>{},
-        'body': null,
-      };
+      return null;
     }
   }
 
-  Map<String, dynamic> _obfuscateResponse(dynamic arguments) {
+  Map<String, dynamic>? _obfuscateResponse(dynamic arguments) {
+    final handler = networkLogging.responseHandler;
+    if (handler == null) return null;
     final Map<Object?, Object?> args =
         Map<Object?, Object?>.from(arguments as Map);
     final Map<String, String> headers = _stringMap(args['headers']);
     final String? body = args['body'] as String?;
 
-    final handler = _responseObfuscationHandler;
-    if (handler == null) {
-      return <String, dynamic>{
-        'headers': headers,
-        'body': body,
-      };
-    }
-
     try {
-      final result = handler(Map<String, String>.from(headers), body);
+      final result = handler(headers, body);
       return <String, dynamic>{
-        'headers': result.headers,
+        'headers': NetworkTrace.maskHeaders(result.headers),
         'body': result.body,
       };
     } catch (_) {
-      return <String, dynamic>{
-        'headers': <String, String>{},
-        'body': null,
-      };
+      return null;
     }
   }
 
@@ -310,16 +290,19 @@ class MethodChannelFlutterBugfender extends FlutterBugfenderInterface {
 
   @override
   Future<void> setNetworkLoggingEnabled(bool enabled) {
+    networkLogging.enabled = enabled;
     return _channel.invokeMethod('setNetworkLoggingEnabled', enabled);
   }
 
   @override
   Future<void> setNetworkLoggingCaptureBodies(bool capture) {
+    networkLogging.captureBodies = capture;
     return _channel.invokeMethod('setNetworkLoggingCaptureBodies', capture);
   }
 
   @override
   Future<void> setNetworkLoggingCaptureErrorResponseBodies(bool capture) {
+    networkLogging.captureErrorResponseBodies = capture;
     return _channel.invokeMethod(
         'setNetworkLoggingCaptureErrorResponseBodies', capture);
   }
@@ -327,6 +310,7 @@ class MethodChannelFlutterBugfender extends FlutterBugfenderInterface {
   @override
   Future<void> setNetworkLoggingURLFilter(
       {List<String>? allowlist, List<String>? denylist}) {
+    networkLogging.setFilter(allowlist, denylist);
     return _channel.invokeMethod('setNetworkLoggingURLFilter', {
       if (allowlist != null) 'allowlist': allowlist,
       if (denylist != null) 'denylist': denylist,
@@ -335,6 +319,7 @@ class MethodChannelFlutterBugfender extends FlutterBugfenderInterface {
 
   @override
   Future<void> setNetworkLoggingMaxRequestsPerMinute(int? count) {
+    networkLogging.maxRequestsPerMinute = count;
     return _channel.invokeMethod(
         'setNetworkLoggingMaxRequestsPerMinute', count);
   }
@@ -342,7 +327,7 @@ class MethodChannelFlutterBugfender extends FlutterBugfenderInterface {
   @override
   Future<void> setNetworkLoggingRequestObfuscationHandler(
       NetworkLoggingRequestObfuscationHandler? handler) {
-    _requestObfuscationHandler = handler;
+    networkLogging.requestHandler = handler;
     _ensureMethodCallHandler();
     return _channel.invokeMethod(
         'setNetworkLoggingRequestObfuscationHandlerEnabled', handler != null);
@@ -351,7 +336,7 @@ class MethodChannelFlutterBugfender extends FlutterBugfenderInterface {
   @override
   Future<void> setNetworkLoggingResponseObfuscationHandler(
       NetworkLoggingResponseObfuscationHandler? handler) {
-    _responseObfuscationHandler = handler;
+    networkLogging.responseHandler = handler;
     _ensureMethodCallHandler();
     return _channel.invokeMethod(
         'setNetworkLoggingResponseObfuscationHandlerEnabled', handler != null);

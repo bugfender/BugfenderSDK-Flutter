@@ -10,11 +10,10 @@ import androidx.annotation.NonNull;
 import com.bugfender.sdk.Bugfender;
 import com.bugfender.sdk.BugfenderOkHttpInterceptor;
 import com.bugfender.sdk.LogLevel;
+import com.bugfender.sdk.NetworkRequestData;
+import com.bugfender.sdk.NetworkResponseData;
 import com.bugfender.sdk.ui.FeedbackActivity;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.Map;
@@ -80,8 +79,8 @@ public class FlutterBugfenderPlugin implements FlutterPlugin, MethodChannel.Meth
             channel = null;
         }
         applicationContext = null;
-        setObfuscationHandler("setNetworkLoggingRequestObfuscationHandler", null);
-        setObfuscationHandler("setNetworkLoggingResponseObfuscationHandler", null);
+        Bugfender.setNetworkLoggingRequestObfuscationHandler(null);
+        Bugfender.setNetworkLoggingResponseObfuscationHandler(null);
     }
 
     @Override
@@ -277,18 +276,14 @@ public class FlutterBugfenderPlugin implements FlutterPlugin, MethodChannel.Meth
                 result.success(null);
                 break;
             case "setNetworkLoggingRequestObfuscationHandlerEnabled":
-                Boolean requestEnabled = call.arguments();
-                setObfuscationHandler(
-                        "setNetworkLoggingRequestObfuscationHandler",
-                        Boolean.TRUE.equals(requestEnabled) ? createRequestObfuscationHandler() : null
+                Bugfender.setNetworkLoggingRequestObfuscationHandler(
+                        Boolean.TRUE.equals(call.arguments()) ? this::obfuscateRequest : null
                 );
                 result.success(null);
                 break;
             case "setNetworkLoggingResponseObfuscationHandlerEnabled":
-                Boolean responseEnabled = call.arguments();
-                setObfuscationHandler(
-                        "setNetworkLoggingResponseObfuscationHandler",
-                        Boolean.TRUE.equals(responseEnabled) ? createResponseObfuscationHandler() : null
+                Bugfender.setNetworkLoggingResponseObfuscationHandler(
+                        Boolean.TRUE.equals(call.arguments()) ? this::obfuscateResponse : null
                 );
                 result.success(null);
                 break;
@@ -324,22 +319,7 @@ public class FlutterBugfenderPlugin implements FlutterPlugin, MethodChannel.Meth
                         }
                     }
                     try {
-                        boolean shouldCapture = false;
-                        try {
-                            Method captureMethod = Bugfender.class.getDeclaredMethod(
-                                    "shouldCaptureNetworkRequestInternal", String.class);
-                            captureMethod.setAccessible(true);
-                            Object value = captureMethod.invoke(null, requestUrl);
-                            shouldCapture = value instanceof Boolean && (Boolean) value;
-                        } catch (Exception ignored) {
-                        }
-                        android.util.Log.i(
-                                "BF/FlutterNet",
-                                "shouldCapture=" + shouldCapture
-                                        + " method=" + httpMethod
-                                        + " url=" + requestUrl
-                        );
-
+                        // Let the interceptor apply filters and consume the rate limit once.
                         OkHttpClient client = new OkHttpClient.Builder()
                                 .connectTimeout(15, TimeUnit.SECONDS)
                                 .readTimeout(15, TimeUnit.SECONDS)
@@ -349,10 +329,6 @@ public class FlutterBugfenderPlugin implements FlutterPlugin, MethodChannel.Meth
                                 .build();
 
                         Request.Builder requestBuilder = new Request.Builder().url(requestUrl);
-                        if (!extraHeaders.containsKey("Authorization")
-                                && !extraHeaders.containsKey("authorization")) {
-                            requestBuilder.header("Authorization", "secret-token");
-                        }
                         for (Map.Entry<String, String> header : extraHeaders.entrySet()) {
                             requestBuilder.header(header.getKey(), header.getValue());
                         }
@@ -369,37 +345,21 @@ public class FlutterBugfenderPlugin implements FlutterPlugin, MethodChannel.Meth
                         try (Response response = client.newCall(requestBuilder.build()).execute()) {
                             final int code = response.code();
                             String reqId = response.request().header("X-Bugfender-Request-ID");
-                            String sessionId = response.request().header("X-Bugfender-Session-ID");
-                            android.util.Log.i(
-                                    "BF/FlutterNet",
-                                    "okhttp status=" + code
-                                            + " reqId=" + reqId
-                                            + " sessionId=" + sessionId
-                            );
-                            Bugfender.d(
-                                    "bf_flutter_debug",
-                                    "okhttp status=" + code
-                                            + " shouldCapture=" + shouldCapture
-                                            + " url=" + requestUrl
-                                            + " reqId=" + reqId
-                            );
                             Bugfender.forceSendOnce();
                             final Map<String, Object> payload = new HashMap<>();
                             payload.put("status", code);
-                            payload.put("shouldCapture", shouldCapture);
                             payload.put("requestId", reqId);
                             new android.os.Handler(android.os.Looper.getMainLooper()).post(
                                     () -> result.success(payload)
                             );
                         }
-                    } catch (Exception e) {
-                        android.util.Log.e("BF/FlutterNet", "okhttp failed", e);
+                    } catch (Exception ignoredRequestFailure) {
                         try {
                             Bugfender.forceSendOnce();
                         } catch (Exception ignored) {
                         }
                         new android.os.Handler(android.os.Looper.getMainLooper()).post(
-                                () -> result.error("network_error", e.getMessage(), null)
+                                () -> result.error("network_error", "Network request failed", null)
                         );
                     }
                 });
@@ -411,148 +371,35 @@ public class FlutterBugfenderPlugin implements FlutterPlugin, MethodChannel.Meth
         }
     }
 
-    private void setObfuscationHandler(String methodName, Object handler) {
-        try {
-            Method setter = findBugfenderMethod(methodName, 1);
-            if (setter == null) {
-                return;
-            }
-            setter.invoke(null, handler);
-        } catch (Exception ignored) {
-            // Optional API; ignore if unavailable.
+    private NetworkRequestData obfuscateRequest(String url, Map<String, String> headers, String body) {
+        Map<String, Object> args = new HashMap<>();
+        args.put("url", url);
+        args.put("headers", headers);
+        args.put("body", body);
+        Map<String, Object> response = invokeDartObfuscation("obfuscateNetworkRequest", args);
+        // Never fall back to raw data if Dart is unavailable or times out.
+        if (response == null || !(response.get("url") instanceof String)) {
+            return new NetworkRequestData("[redacted]", null, null);
         }
-    }
-
-    private static Method findBugfenderMethod(String name, int paramCount) {
-        for (Method method : Bugfender.class.getMethods()) {
-            if (name.equals(method.getName()) && method.getParameterTypes().length == paramCount) {
-                return method;
-            }
-        }
-        return null;
-    }
-
-    private Object createRequestObfuscationHandler() {
-        Method setter = findBugfenderMethod("setNetworkLoggingRequestObfuscationHandler", 1);
-        if (setter == null) {
-            return null;
-        }
-        Class<?> handlerType = setter.getParameterTypes()[0];
-        return Proxy.newProxyInstance(
-                handlerType.getClassLoader(),
-                new Class<?>[]{handlerType},
-                (proxy, method, methodArgs) -> {
-                    if (method.getDeclaringClass() == Object.class) {
-                        return invokeObjectMethod(proxy, method, methodArgs);
-                    }
-                    if (methodArgs == null || methodArgs.length < 3) {
-                        return null;
-                    }
-                    String url = methodArgs[0] instanceof String ? (String) methodArgs[0] : "";
-                    @SuppressWarnings("unchecked")
-                    Map<String, String> headers = methodArgs[1] instanceof Map
-                            ? (Map<String, String>) methodArgs[1]
-                            : new HashMap<>();
-                    String body = methodArgs[2] instanceof String ? (String) methodArgs[2] : null;
-
-                    Map<String, Object> args = new HashMap<>();
-                    args.put("url", url != null ? url : "");
-                    args.put("headers", headers != null ? new HashMap<>(headers) : new HashMap<String, String>());
-                    args.put("body", body);
-
-                    android.util.Log.i("BF/FlutterNet", "request obfuscation invoked url=" + url);
-                    Map<String, Object> response = invokeDartObfuscation("obfuscateNetworkRequest", args);
-                    String obfuscatedUrl = url;
-                    Map<String, String> obfuscatedHeaders = headers;
-                    String obfuscatedBody = body;
-                    if (response != null) {
-                        obfuscatedUrl = response.get("url") instanceof String ? (String) response.get("url") : url;
-                        obfuscatedHeaders = toStringMap(response.get("headers"));
-                        obfuscatedBody = response.get("body") instanceof String ? (String) response.get("body") : null;
-                    }
-                    return newNetworkData(method.getReturnType(), obfuscatedUrl, obfuscatedHeaders, obfuscatedBody);
-                }
+        return new NetworkRequestData(
+                (String) response.get("url"),
+                toStringMap(response.get("headers")),
+                response.get("body") instanceof String ? (String) response.get("body") : null
         );
     }
 
-    private Object createResponseObfuscationHandler() {
-        Method setter = findBugfenderMethod("setNetworkLoggingResponseObfuscationHandler", 1);
-        if (setter == null) {
-            return null;
+    private NetworkResponseData obfuscateResponse(Map<String, String> headers, String body) {
+        Map<String, Object> args = new HashMap<>();
+        args.put("headers", headers);
+        args.put("body", body);
+        Map<String, Object> response = invokeDartObfuscation("obfuscateNetworkResponse", args);
+        if (response == null) {
+            return new NetworkResponseData(null, null);
         }
-        Class<?> handlerType = setter.getParameterTypes()[0];
-        return Proxy.newProxyInstance(
-                handlerType.getClassLoader(),
-                new Class<?>[]{handlerType},
-                (proxy, method, methodArgs) -> {
-                    if (method.getDeclaringClass() == Object.class) {
-                        return invokeObjectMethod(proxy, method, methodArgs);
-                    }
-                    if (methodArgs == null || methodArgs.length < 2) {
-                        return null;
-                    }
-                    @SuppressWarnings("unchecked")
-                    Map<String, String> headers = methodArgs[0] instanceof Map
-                            ? (Map<String, String>) methodArgs[0]
-                            : new HashMap<>();
-                    String body = methodArgs[1] instanceof String ? (String) methodArgs[1] : null;
-
-                    Map<String, Object> args = new HashMap<>();
-                    args.put("headers", headers != null ? new HashMap<>(headers) : new HashMap<String, String>());
-                    args.put("body", body);
-
-                    android.util.Log.i("BF/FlutterNet", "response obfuscation invoked");
-                    Map<String, Object> response = invokeDartObfuscation("obfuscateNetworkResponse", args);
-                    Map<String, String> obfuscatedHeaders = headers;
-                    String obfuscatedBody = body;
-                    if (response != null) {
-                        obfuscatedHeaders = toStringMap(response.get("headers"));
-                        obfuscatedBody = response.get("body") instanceof String ? (String) response.get("body") : null;
-                    }
-                    return newNetworkData(method.getReturnType(), null, obfuscatedHeaders, obfuscatedBody);
-                }
+        return new NetworkResponseData(
+                toStringMap(response.get("headers")),
+                response.get("body") instanceof String ? (String) response.get("body") : null
         );
-    }
-
-    private static Object newNetworkData(
-            Class<?> type,
-            String url,
-            Map<String, String> headers,
-            String body
-    ) throws Exception {
-        for (Constructor<?> constructor : type.getConstructors()) {
-            Class<?>[] params = constructor.getParameterTypes();
-            if (
-                    params.length == 3 &&
-                            params[0] == String.class &&
-                            Map.class.isAssignableFrom(params[1]) &&
-                            params[2] == String.class
-            ) {
-                return constructor.newInstance(url, headers, body);
-            }
-            if (
-                    params.length == 2 &&
-                            Map.class.isAssignableFrom(params[0]) &&
-                            params[1] == String.class
-            ) {
-                return constructor.newInstance(headers, body);
-            }
-        }
-        return null;
-    }
-
-    private static Object invokeObjectMethod(Object proxy, Method method, Object[] args) {
-        String name = method.getName();
-        if ("toString".equals(name)) {
-            return "BugfenderNetworkObfuscationHandlerProxy";
-        }
-        if ("hashCode".equals(name)) {
-            return System.identityHashCode(proxy);
-        }
-        if ("equals".equals(name)) {
-            return proxy == (args != null && args.length > 0 ? args[0] : null);
-        }
-        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -571,6 +418,10 @@ public class FlutterBugfenderPlugin implements FlutterPlugin, MethodChannel.Meth
 
         // MethodChannel callbacks must run on the platform thread.
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            if (channel == null) {
+                latch.countDown();
+                return;
+            }
             channel.invokeMethod(method, args, new MethodChannel.Result() {
                 @Override
                 public void success(Object result) {

@@ -1,3 +1,9 @@
+## [Unreleased]
+* Add opt-in Dart network logging for `package:http` and Dio on iOS and Android
+* Record late HTTP stream failures with the received status and elapsed time, including in metadata mode
+* Add a local example for testing native header masking and truncated Dart responses
+* Keep sensitive fields out of network logs when Flutter obfuscation callbacks fail
+
 ## [5.1.1]
 * Improve iOS upload recovery with persistent retries, backoff, and early cancellation through the native SDK update
 * Raise the minimum iOS deployment target to iOS 15

@@ -1,29 +1,39 @@
-// This is a basic Flutter widget test.
-// To perform an interaction with a widget in your test, use the WidgetTester utility that Flutter
-// provides. For example, you can send tap and scroll gestures. You can also use WidgetTester to
-// find child widgets in the widget tree, read text, and verify that the values of widget properties
-// are correct.
+import 'dart:convert';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_bugfender_example/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/main.dart';
-
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(new MyApp());
+  testWidgets('the network sample sends native, HTTP and Dio requests',
+      (tester) async {
+    const channel = MethodChannel('flutter_bugfender');
+    final native = <String>[];
+    final dart = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+        (call) async {
+      if (call.method == 'sendInstrumentedNetworkRequest') {
+        native.add(Uri.parse(call.arguments['url']).path);
+        return {'status': 200};
+      }
+      if (call.method == 'sendLog' && call.arguments['tag'] == 'bf_network') {
+        final event = jsonDecode(call.arguments['text']);
+        dart.add(Uri.parse(event['url']).path);
+      }
+      return null;
+    });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+    expect(native, contains('/native'));
+    expect(dart, unorderedEquals(['/dart-http', '/dart-dio']));
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    native.clear();
+    dart.clear();
+    await tester.tap(find.text('Send native, Dart HTTP and Dio requests'));
+    await tester.pumpAndSettle();
+    expect(native, ['/native']);
+    expect(dart, unorderedEquals(['/dart-http', '/dart-dio']));
+    expect(find.textContaining('Native 200'), findsOneWidget);
   });
 }

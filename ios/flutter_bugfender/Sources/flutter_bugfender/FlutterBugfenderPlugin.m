@@ -89,29 +89,21 @@
     __weak FlutterBugfenderPlugin *weakSelf = self;
     [Bugfender setNetworkLoggingRequestObfuscationHandler:^BFNetworkRequestData * _Nonnull(NSString * _Nonnull url, NSDictionary<NSString *,NSString *> * _Nonnull headers, NSString * _Nullable body) {
         FlutterBugfenderPlugin *strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return [[BFNetworkRequestData alloc] initWithURL:url headers:headers body:body];
-        }
-
         NSDictionary *response = [strongSelf invokeDartObfuscation:@"obfuscateNetworkRequest"
                                                          arguments:@{
             @"url": url ?: @"",
             @"headers": headers ?: @{},
             @"body": body ?: [NSNull null],
         }];
-        if (response == nil) {
-            return [[BFNetworkRequestData alloc] initWithURL:url headers:headers body:body];
+        // A missing plugin, timeout or malformed reply must never bypass redaction.
+        if (![response[@"url"] isKindOfClass:[NSString class]] ||
+            ![response[@"headers"] isKindOfClass:[NSDictionary class]]) {
+            return [[BFNetworkRequestData alloc] initWithURL:@"[redacted]" headers:@{} body:nil];
         }
 
-        NSString *obfuscatedUrl = [response[@"url"] isKindOfClass:[NSString class]] ? response[@"url"] : url;
         NSDictionary<NSString *, NSString *> *obfuscatedHeaders = [strongSelf stringMapFrom:response[@"headers"]];
-        NSString *obfuscatedBody = nil;
-        if ([response[@"body"] isKindOfClass:[NSString class]]) {
-            obfuscatedBody = response[@"body"];
-        } else if (response[@"body"] == [NSNull null] || response[@"body"] == nil) {
-            obfuscatedBody = nil;
-        }
-        return [[BFNetworkRequestData alloc] initWithURL:obfuscatedUrl headers:obfuscatedHeaders body:obfuscatedBody];
+        NSString *obfuscatedBody = [response[@"body"] isKindOfClass:[NSString class]] ? response[@"body"] : nil;
+        return [[BFNetworkRequestData alloc] initWithURL:response[@"url"] headers:obfuscatedHeaders body:obfuscatedBody];
     }];
 }
 
@@ -119,24 +111,17 @@
     __weak FlutterBugfenderPlugin *weakSelf = self;
     [Bugfender setNetworkLoggingResponseObfuscationHandler:^BFNetworkResponseData * _Nonnull(NSDictionary<NSString *,NSString *> * _Nonnull headers, NSString * _Nullable body) {
         FlutterBugfenderPlugin *strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return [[BFNetworkResponseData alloc] initWithHeaders:headers body:body];
-        }
-
         NSDictionary *response = [strongSelf invokeDartObfuscation:@"obfuscateNetworkResponse"
                                                          arguments:@{
             @"headers": headers ?: @{},
             @"body": body ?: [NSNull null],
         }];
-        if (response == nil) {
-            return [[BFNetworkResponseData alloc] initWithHeaders:headers body:body];
+        if (![response[@"headers"] isKindOfClass:[NSDictionary class]]) {
+            return [[BFNetworkResponseData alloc] initWithHeaders:@{} body:nil];
         }
 
         NSDictionary<NSString *, NSString *> *obfuscatedHeaders = [strongSelf stringMapFrom:response[@"headers"]];
-        NSString *obfuscatedBody = nil;
-        if ([response[@"body"] isKindOfClass:[NSString class]]) {
-            obfuscatedBody = response[@"body"];
-        }
+        NSString *obfuscatedBody = [response[@"body"] isKindOfClass:[NSString class]] ? response[@"body"] : nil;
         return [[BFNetworkResponseData alloc] initWithHeaders:obfuscatedHeaders body:obfuscatedBody];
     }];
 }
@@ -337,25 +322,18 @@
 
         NSURL *url = [NSURL URLWithString:urlString];
         if (url == nil) {
-            result([FlutterError errorWithCode:@"bad_url" message:@"Invalid URL" details:urlString]);
+            result([FlutterError errorWithCode:@"bad_url" message:@"Invalid URL" details:nil]);
             return;
         }
 
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
         request.HTTPMethod = httpMethod;
         request.timeoutInterval = 15.0;
-        BOOL hasAuthorization = NO;
         for (NSString *key in extraHeaders) {
             id value = extraHeaders[key];
             if ([key isKindOfClass:[NSString class]] && [value isKindOfClass:[NSString class]]) {
                 [request setValue:(NSString *)value forHTTPHeaderField:key];
-                if ([key caseInsensitiveCompare:@"Authorization"] == NSOrderedSame) {
-                    hasAuthorization = YES;
-                }
             }
-        }
-        if (!hasAuthorization) {
-            [request setValue:@"secret-token" forHTTPHeaderField:@"Authorization"];
         }
         if (body.length > 0 && ([httpMethod isEqualToString:@"POST"] || [httpMethod isEqualToString:@"PUT"] || [httpMethod isEqualToString:@"PATCH"])) {
             [request setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
@@ -365,18 +343,14 @@
         NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
                                                                      completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
             if (error != nil) {
-                result([FlutterError errorWithCode:@"network_error" message:error.localizedDescription details:nil]);
+                result([FlutterError errorWithCode:@"network_error" message:@"Network request failed" details:nil]);
                 return;
             }
             NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
             NSInteger status = [httpResponse isKindOfClass:[NSHTTPURLResponse class]] ? httpResponse.statusCode : 0;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [Bugfender forceSendOnce];
-                result(@{
-                    @"status": @(status),
-                    @"shouldCapture": @YES,
-                    @"requestId": [NSNull null],
-                });
+                result(@{@"status": @(status)});
             });
         }];
         [task resume];
