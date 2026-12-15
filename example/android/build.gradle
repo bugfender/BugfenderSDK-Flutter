@@ -1,7 +1,32 @@
+// Optional local core for testing a native SDK fix before its release.
+// Scope the override to this example and never fall back to a public version.
+def localCore = providers.gradleProperty('bugfenderAndroidLocalVersion').orNull
+def localRepo = providers.gradleProperty('bugfenderAndroidLocalRepository').orNull
+if (localRepo && !localCore) {
+    throw new GradleException('Set bugfenderAndroidLocalVersion with bugfenderAndroidLocalRepository.')
+}
+
 allprojects {
     repositories {
         google()
         mavenCentral()
+        if (localCore) {
+            exclusiveContent {
+                forRepository {
+                    if (localRepo) {
+                        maven { url = rootProject.file(localRepo).toURI() }
+                    } else {
+                        mavenLocal()
+                    }
+                }
+                filter { includeModule('com.bugfender.sdk', 'android') }
+            }
+        }
+    }
+    if (localCore) {
+        configurations.configureEach {
+            resolutionStrategy.force("com.bugfender.sdk:android:${localCore}")
+        }
     }
 }
 

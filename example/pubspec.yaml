@@ -1,4 +1,5 @@
 name: flutter_bugfender_example
+publish_to: none
 description: Demonstrates how to use the flutter_bugfender plugin.
 version: 1.0.0+1
 
@@ -6,12 +7,15 @@ environment:
   sdk: '>=2.12.0 <4.0.0'
 
 dependencies:
+  dio: ^5.4.0
   flutter:
     sdk: flutter
   flutter_bugfender:
     path: ../
+  http: ^1.2.1
 
 dev_dependencies:
+  flutter_lints: ^4.0.0
   flutter_test:
     sdk: flutter
 

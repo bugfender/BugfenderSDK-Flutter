@@ -255,7 +255,9 @@ class FlutterBugfender {
   /// Captured entries are sent as logs tagged `bf_network`.
   /// On Android, apps using OkHttp/Ktor also need the corresponding Bugfender
   /// interceptor/plugin. On web, `fetch` and `XMLHttpRequest` are intercepted.
-  /// On iOS, URLSession traffic is captured.
+  /// On iOS, eligible URLSession traffic is captured. For Dart HTTP on
+  /// mobile, wrap a package:http client in BugfenderHttpClient or add
+  /// BugfenderDioInterceptor to Dio. The native hooks cannot see dart:io.
   static Future<void> setNetworkLoggingEnabled(bool enabled) =>
       _flutterBugfenderInterface.setNetworkLoggingEnabled(enabled);
 
@@ -279,7 +281,8 @@ class FlutterBugfender {
           allowlist: allowlist, denylist: denylist);
 
   /// Limit how many network logs are captured per calendar minute.
-  /// Pass `null` to disable the limit.
+  /// Pass `null` to disable the limit. Dart clients in the same isolate share
+  /// a counter separate from the native SDK.
   static Future<void> setNetworkLoggingMaxRequestsPerMinute(int? count) =>
       _flutterBugfenderInterface.setNetworkLoggingMaxRequestsPerMinute(count);
 
